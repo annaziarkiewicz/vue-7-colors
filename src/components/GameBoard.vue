@@ -1,117 +1,167 @@
 <template>
-	<div class="az-board">
-		<GameTile
-			v-for="(cell, index) in game.cells.value"
-			:key="index"
-			:blocked="isTileBlocked(cell)"
-			:color="cell"
-			@click="handleClick(index)"
-		/>
+    <Board
+        ref="gameBoardRef"
+        :aria-label="screenActive ? `${gameName} board` : undefined"
+        :background="'solid'"
+        :cols="cols"
+        grid
+        :role="screenActive ? 'group' : undefined"
+        :rows="rows"
+        :style="{
+            gridTemplateColumns: `repeat(${cols}, 1fr)`,
+            gridTemplateRows: `repeat(${rows}, 1fr)`
+        }"
+        :tabindex="tilesInert ? undefined : -1"
+        :tile-size="tileSize"
+        variant="light"
+        @focusin="updateFocusedTile"
+        @keydown="handleTileNavigation"
+    >
+        <TileBox
+            v-for="(color, index) in cells"
+            :key="index"
+            class="az-tile"
+            :aria-disabled="!canChooseColor(color)"
+            :aria-label="`${color}, row ${Math.floor(index / cols) + 1}, column ${index % cols + 1}`"
+            :inert="tilesInert"
+            role="button"
+            :tab-index="!tilesInert && focusedTileIndex === index ? 0 : -1"
+            :tile-size="tileSize"
+            :variant="color"
+            @click="handleTileClick(index)"
+            @keydown.enter.space.prevent="activateTile($event, index)"
+        />
 
-		<slot />
-	</div>
+        <Announcer :text="gameAnnouncement" />
+
+        <OverlayText v-if="overlayText" :text="overlayText" />
+
+        <OverlayInput
+            v-if="showInput"
+            heading="What's your name?"
+            placeholder="Type your name and hit enter"
+            @close="closeInput"
+            @submit="submitScore"
+        />
+    </Board>
 </template>
 
 <script lang="ts" setup>
-import { onUnmounted, ref, toRef, watch } from 'vue'
+import { computed, toRef, useTemplateRef, watch } from 'vue'
+import { Announcer, Board, OverlayInput, OverlayText, TileBox, useFocus, useGameEnd, useScores } from 'vue-design-system'
 
-import GameTile from '@/components/GameTile.vue'
-
-import { use7colorsGame } from '@/composables/use7colorsGame'
-
-import type { Turn } from '@/types/7colors'
+import { useAnnouncements } from '@/composables/useAnnouncements'
+import { useGame } from '@/composables/useGame'
 
 const props = defineProps<{
-	actionDelay: number
-	paused: boolean
+    gameName: string
+    screenActive: boolean
+    storageKey: string
 }>()
 
 const emit = defineEmits<{
-	(e: 'draw'): void
-	(e: 'lost'): void
-	(e: 'update:aiScore', value: number): void
-	(e: 'update:aiTiles', value: number): void
-	(e: 'update:playerTiles', value: number): void
-	(e: 'update:score', value: number): void
-	(e: 'update:time', value: number): void
-	(e: 'update:turn', value: Turn): void
-	(e: 'won'): void
+    (event: 'navigate', screen: 'menu' | 'highScores'): void
 }>()
 
-const game = use7colorsGame(props.actionDelay, toRef(props, 'paused'))
-const resultEmitted = ref(false)
-
-const isTileBlocked = (cell: string) => {
-	return !props.paused && game.currentTurn.value === 'player' && cell === game.blockedColor.value
-}
-
-const handleClick = (index: number) => {
-	if (props.paused) return
-	if (game.currentTurn.value !== 'player') return
-	if (game.cells.value[index] === game.blockedColor.value) return
-
-	game.handlePlayerClick(index)
-}
-
-const emitGameResult = () => {
-	if (resultEmitted.value) return
-
-	if (game.winner.value === 'player') {
-		resultEmitted.value = true
-		emit('won')
-		return
-	}
-
-	if (game.winner.value === 'ai') {
-		resultEmitted.value = true
-		emit('lost')
-		return
-	}
-
-	if (game.isDraw.value) {
-		resultEmitted.value = true
-		emit('draw')
-	}
-}
-
-watch(game.score, value => {
-	emit('update:aiScore', value.ai)
-	emit('update:aiTiles', value.aiTiles)
-	emit('update:playerTiles', value.playerTiles)
-	emit('update:score', value.player)
-}, { immediate: true })
-
-watch(game.currentTurn, () => {
-	emit('update:turn', game.currentTurn.value)
-}, { immediate: true })
-
-watch(game.turnTime, () => {
-	emit('update:time', game.turnTime.value)
-}, { immediate: true })
-
-watch(game.winner, () => {
-	emitGameResult()
+const gameBoardRef = useTemplateRef<InstanceType<typeof Board>>('gameBoardRef')
+const game = useGame()
+const { canChooseColor, cells, cols, handleTileClick, hasStartedGame, result, rows, score, state } = game
+const { addScore, isHighScore } = useScores(props.storageKey)
+const { beginGameEnd, closeInput, isEnding, resetGameEnd, scoreSaved, showInput, showResultOverlay } = useGameEnd(screen => {
+    game.resetGame()
+    emit('navigate', screen)
+})
+const { gameAnnouncement } = useAnnouncements(game, showInput, showResultOverlay)
+const tilesInert = computed(() => !props.screenActive || game.tilesInert.value)
+const {
+    focusActiveElement: focusActiveTile,
+    focusedIndex: focusedTileIndex,
+    handleNavigation: handleTileNavigation,
+    updateFocusedElement: updateFocusedTile
+} = useFocus({
+    cols: toRef(() => cols),
+    elementClass: 'az-tile-box',
+    elementsInert: tilesInert,
+    gameBoardRef: toRef(() => gameBoardRef.value?.$el ?? null)
 })
 
-watch(game.isDraw, () => {
-	emitGameResult()
+const tileSize = 48
+let focusOnStart: 'board' | 'tile' | null = null
+
+const overlayText = computed(() => {
+    if (!props.screenActive) return ''
+    if (!showResultOverlay.value) return state.paused ? 'PAUSED' : ''
+    if (result.value === 'player') return `Score: ${state.playerTiles}`
+    return result.value === 'ai' ? 'YOU LOST' : 'DRAW'
 })
 
-onUnmounted(() => {
-	game.stopAll()
+watch(result, winner => {
+    if (winner) beginGameEnd(winner === 'player' && isHighScore(state.playerTiles))
+})
+
+const submitScore = (name: string) => {
+    if (!showInput.value) return
+
+    addScore({ name, score: state.playerTiles })
+    scoreSaved()
+}
+
+const activateTile = (event: KeyboardEvent, index: number) => {
+    if (!event.repeat) handleTileClick(index)
+}
+
+const startGame = (focusBoard = false) => {
+    resetGameEnd()
+    focusedTileIndex.value = 0
+    focusOnStart = focusBoard ? 'tile' : 'board'
+    game.startGame()
+}
+
+const resumeGame = (focusBoard = false) => {
+    focusOnStart = focusBoard ? 'tile' : 'board'
+    game.resumeGame()
+}
+
+const togglePause = () => {
+    focusOnStart = 'tile'
+    game.togglePause()
+}
+
+watch(tilesInert, inert => {
+    if (inert && document.activeElement?.matches('.az-tile-box:focus-visible')) focusOnStart = 'tile'
+}, { flush: 'sync' })
+
+watch(tilesInert, inert => {
+    if (inert) return
+
+    if (focusOnStart === 'tile') focusActiveTile()
+    else if (focusOnStart === 'board') gameBoardRef.value?.$el.focus({ preventScroll: true })
+
+    focusOnStart = null
+}, { flush: 'post' })
+
+watch(() => props.screenActive, active => {
+    if (!active) game.pauseGame()
+})
+
+defineExpose({
+    hasStartedGame,
+    isEnding,
+    resumeGame,
+    score,
+    showInput,
+    startGame,
+    state,
+    togglePause
 })
 </script>
 
 <style lang="scss" scoped>
-.az-board {
-	position: relative;
-	width: 960px;
-	height: 576px;
-	display: grid;
-	grid-template-columns: repeat(19, 48px);
-	grid-template-rows: repeat(11, 48px);
-	background-color: $color-milk-300;
-	border: 24px solid $color-milk-200;
-	outline: none;
+.az-tile {
+    cursor: pointer;
+
+    &[aria-disabled='true'] {
+        cursor: not-allowed;
+    }
 }
 </style>

@@ -1,10 +1,11 @@
 <template>
     <Layout>
-        <App7colors />
+        <App7Colors />
     </Layout>
 </template>
 
 <script lang="ts" setup>
-import Layout from '@/layouts/Cardboard.vue'
-import App7colors from '@/components/App7colors.vue'
+import { Cardboard as Layout } from 'vue-design-system'
+
+import App7Colors from '@/components/App7Colors.vue'
 </script>
